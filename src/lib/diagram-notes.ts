@@ -48,6 +48,9 @@ export function renderNotes(svg: SVGSVGElement, source: string): void {
   if (!notes.length) return;
   const ns = 'http://www.w3.org/2000/svg';
   const vb = svg.viewBox.baseVal;
+  let minX = vb.x,
+    minY = vb.y,
+    right = vb.x + vb.width;
   let bottom = vb.y + vb.height;
   const labels = Array.from(svg.querySelectorAll('text, .nodeLabel'));
   const make = (tag: string, attrs: Record<string, string>, text?: string) => {
@@ -118,10 +121,13 @@ export function renderNotes(svg: SVGSVGElement, source: string): void {
     );
     group.append(text);
     svg.append(group);
-    bottom = Math.max(bottom, by + height + 12);
+    minX = Math.min(minX, x - 6, bx - 6);
+    minY = Math.min(minY, y - 6, by - 6);
+    right = Math.max(right, x + 6, bx + width + 6);
+    bottom = Math.max(bottom, y + 6, by + height + 12);
   }
-  const height = bottom - vb.y;
-  svg.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.width} ${height}`);
-  svg.setAttribute('width', `${vb.width}`);
+  const height = bottom - minY;
+  svg.setAttribute('viewBox', `${minX} ${minY} ${right - minX} ${height}`);
+  svg.setAttribute('width', `${right - minX}`);
   svg.setAttribute('height', `${height}`);
 }

@@ -12,10 +12,28 @@ by Martín M. and contributors. Source is MIT licensed; see [LICENSE](LICENSE),
 - Mermaid source editor with syntax highlighting, Find/Replace, and live preview.
 - Fit width, fit viewport, actual-size zoom, drag-to-pan, and an icon-only scrolling
   mode control. Shift+scroll pans vertically; Ctrl+scroll pans horizontally.
+- Minimap above the zoom controls when part of a diagram is
+  off-screen. Click to center, drag the blue viewport to pan, or drag outside it
+  to zoom into a rectangle. The region-selection icon enables drawing anywhere.
+  Arrow keys pan; Enter centers the diagram; Escape cancels a selection.
+  Use the map icon in the zoom toolbar to collapse or re-enable the minimap.
+- Click supported diagram items to reveal and highlight their source line/block.
+  The link icon at the editor’s top-right toggles following the item nearest the
+  preview center during pan/zoom. This uses conservative ID/label matching;
+  ambiguous elements leave the editor in place. Click navigation works even
+  when automatic scroll sync is off.
 - Independent preview light/dark toggle that preserves zoom and position.
 - Click-to-add diagram notes; click a note to edit/delete it. Notes are saved as
   app-specific Mermaid comments and included in SVG/PNG exports. Other Mermaid
   renderers ignore these comments.
+- Rectangle, arrow, and highlighter tools in a vertical toolbar below Notes.
+  Hold Shift when starting a highlight for a straight line, or Ctrl for a filled
+  rectangular area (a dotted outline appears only while dragging). Undo/redo
+  buttons share the editor’s history; each annotation is a separate undo step.
+  Right-click the preview to add a note, or right-click a note/drawing to remove it. Drawings are saved as
+  app-specific Mermaid comments in the document and included in SVG/PNG exports;
+  other Mermaid renderers ignore these annotations. Changes follow the normal
+  save/autosave and undo workflow.
 - SVG, PNG, 2× PNG, and Markdown-with-Mermaid-block export.
 - New/Open/Save/Save As, recent files, optional autosave, and external-change
   detection. Recovery drafts use app-local storage, retain at most 10 entries,
@@ -179,3 +197,14 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked --lib
 MIT attribution and dependencies are described in NOTICE.md and
 THIRD_PARTY_NOTICES.md. The original storage/keychain namespaces are retained for
 upgrade compatibility; they are implementation identifiers, not the display name.
+
+On KDE Wayland, the launcher filename must match the running window's app ID.
+For the local `mermaid-spaces` command, use `mermaid-spaces.desktop` with
+`StartupWMClass=mermaid-spaces` and `Icon=mermaid-spaces`, and install the icon
+under that name. A mismatched launcher can show the correct menu icon but a
+fallback icon and a separate taskbar entry after launch. Refresh KDE's cache
+with `kbuildsycoca6 --noincremental` and re-pin the matching launcher.
+
+The application icon source is `decision-path-navy-mint.svg`. Regenerate platform
+icons with `pnpm exec tauri icon decision-path-navy-mint.svg`; the About image
+uses the generated `128x128@2x.png`.

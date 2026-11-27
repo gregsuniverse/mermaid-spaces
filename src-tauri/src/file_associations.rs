@@ -68,7 +68,7 @@ pub fn set_default_diagram_viewer(app: AppHandle) -> Result<(), String> {
         )
         .map_err(|e| e.to_string())?;
         let desktop = format!("{id}.desktop");
-        fs::write(applications.join(&desktop), format!("[Desktop Entry]\nType=Application\nName=Mermaid Spaces\nComment=Edit and view Mermaid diagrams\nExec=\"{quoted}\" %f\nIcon={id}\nTerminal=false\nCategories=Graphics;\nMimeType=text/vnd.mermaid;\n")).map_err(|e| e.to_string())?;
+        fs::write(applications.join(&desktop), format!("[Desktop Entry]\nType=Application\nName=Mermaid Spaces\nComment=Edit and view Mermaid diagrams\nExec=\"{quoted}\" %f\nIcon={id}\nStartupWMClass={id}\nTerminal=false\nCategories=Graphics;\nMimeType=text/vnd.mermaid;\n")).map_err(|e| e.to_string())?;
         for (program, args) in [
             (
                 "update-mime-database",

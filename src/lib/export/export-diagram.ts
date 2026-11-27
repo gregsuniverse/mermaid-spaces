@@ -1,6 +1,7 @@
 import { save as showSaveDialog } from '@tauri-apps/plugin-dialog';
 import { writeFile, writeTextFile } from '@tauri-apps/plugin-fs';
 import mermaid from 'mermaid';
+import { renderDrawings } from '../diagram-drawings';
 import { renderNotes } from '../diagram-notes';
 import { reportError, reportWarning } from '../error-reporting';
 
@@ -180,6 +181,7 @@ async function renderDiagram(source: string): Promise<RenderedDiagram> {
     }
 
     renderNotes(svgElement, source);
+    renderDrawings(svgElement, source);
     return normalizeSvg(svgElement);
   } finally {
     container.remove();
@@ -190,7 +192,23 @@ async function renderDiagram(source: string): Promise<RenderedDiagram> {
 
 function normalizeSvg(svgElement: SVGSVGElement): RenderedDiagram {
   const ns = 'http://www.w3.org/2000/svg';
-  const bbox = svgElement.getBBox();
+  const geometry = svgElement.getBBox();
+  const viewBox = svgElement.viewBox.baseVal;
+  // getBBox excludes stroke extents in WebKit. Keep annotation bounds so
+  // thick highlighter strokes remain fully visible in image exports.
+  const bbox =
+    svgElement.querySelector('[data-drawing-id]') && viewBox.width > 0
+      ? {
+          x: Math.min(geometry.x, viewBox.x),
+          y: Math.min(geometry.y, viewBox.y),
+          width:
+            Math.max(geometry.x + geometry.width, viewBox.x + viewBox.width) -
+            Math.min(geometry.x, viewBox.x),
+          height:
+            Math.max(geometry.y + geometry.height, viewBox.y + viewBox.height) -
+            Math.min(geometry.y, viewBox.y),
+        }
+      : geometry;
   const paddedWidth = sanitizeDimension(bbox.width) + EXPORT_PADDING * 2;
   const paddedHeight = sanitizeDimension(bbox.height) + EXPORT_PADDING * 2;
   const minX = bbox.x - EXPORT_PADDING;

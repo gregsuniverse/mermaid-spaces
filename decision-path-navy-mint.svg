@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">Mermaid Spaces decision path icon</title>
+  <defs>
+    <clipPath id="tile"><rect width="512" height="512" rx="108"/></clipPath>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="#0b1d50"/>
+  <g clip-path="url(#tile)" fill="none" stroke="#80f4cf" stroke-width="25" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M-12 256H91"/>
+    <path d="M91 256 196 151 301 256 196 361Z"/>
+    <path d="M301 256c25-7 28-24 28-48v-38c0-31 17-49 48-49h24"/>
+    <path d="M301 256c25 7 28 24 28 48v38c0 31 17 49 48 49h24"/>
+  </g>
+  <g fill="#80f4cf">
+    <circle cx="420" cy="121" r="42"/>
+    <circle cx="420" cy="391" r="42"/>
+  </g>
+</svg>

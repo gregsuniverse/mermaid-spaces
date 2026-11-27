@@ -23,4 +23,4 @@ Icon={{icon}}
 Terminal=false
 Categories=Graphics;2DGraphics;VectorGraphics;
 MimeType=text/vnd.mermaid;text/plain;
-StartupWMClass={{exec}}
+StartupWMClass=dev.skydiver.mermaidjs-desktop

@@ -1,28 +1,50 @@
 import {
   AlertTriangle,
+  ArrowUpRight,
+  Highlighter,
+  Map as MapIcon,
   Maximize,
   MessageSquarePlus,
   Moon,
   Mouse,
   MoveHorizontal,
   MoveVertical,
+  RectangleHorizontal,
+  Redo2,
   SquarePercent,
   Sun,
+  Trash2,
+  Undo2,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { ContextMenu } from 'radix-ui';
 import { useEffect, useRef, useState } from 'react';
 import { useCanvasTransform } from '../hooks/useCanvasTransform';
+import { useDiagramDrawing } from '../hooks/useDiagramDrawing';
 import { type MermaidStatus, useMermaid } from '../hooks/useMermaid';
 import { useSettings } from '../hooks/useSettings';
+import { type DrawingTool, readDrawings, updateDrawing } from '../lib/diagram-drawings';
 
 import { type DiagramNote, readNotes, updateNote } from '../lib/diagram-notes';
+import {
+  clickedSource,
+  mapDiagramSource,
+  nearestSource,
+  type SourceAnchor,
+  type SourceRange,
+} from '../lib/diagram-source-map';
+import DiagramMinimap from './DiagramMinimap';
+import type { EditorHistory } from './EditorView';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from './ui/dialog';
 
 // ── Props ───────────────────────────────────────────────
 
 interface PreviewViewProps {
+  history?: EditorHistory;
   source?: string;
+  scrollSync?: boolean;
+  onRevealSource?: (range: SourceRange, click: boolean) => void;
   onSourceChange?: (source: string) => void;
   onStatusChange?: (status: MermaidStatus) => void;
 }
@@ -30,10 +52,24 @@ interface PreviewViewProps {
 // ── Component ───────────────────────────────────────────
 
 export default function PreviewView({
+  history,
   source = '',
+  scrollSync = false,
+  onRevealSource,
   onStatusChange,
   onSourceChange,
 }: PreviewViewProps) {
+  const [minimapEnabled, setMinimapEnabled] = useState(true);
+  const [contextNote, setContextNote] = useState<{
+    x: number;
+    y: number;
+    anchor: string;
+    source: string;
+    noteId?: string;
+    drawingId?: string;
+  } | null>(null);
+  const openingNote = useRef(false);
+  const [drawingTool, setDrawingTool] = useState<DrawingTool | null>(null);
   const [noteMode, setNoteMode] = useState(false);
   const [editingNote, setEditingNote] = useState<DiagramNote | null>(null);
   const [noteText, setNoteText] = useState('');
@@ -41,10 +77,18 @@ export default function PreviewView({
   const latestSource = useRef(source);
   latestSource.current = source;
   const lastFrame = useRef<{ source: string; view: string } | null>(null);
+  const sourceAnchors = useRef<SourceAnchor[]>([]);
+  const lastNavigation = useRef<number | undefined>(undefined);
+  const wasSynced = useRef(false);
+  const pointerStart = useRef<{ x: number; y: number } | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const { schedule, status } = useMermaid(containerRef);
   const { isDiagramDark, settings, updateSettings } = useSettings();
   const {
+    canvasView,
+    centerAt,
+    panToOrigin,
+    zoomToRegion,
     scrollMode,
     setScrollMode,
     displayScale,
@@ -55,6 +99,25 @@ export default function PreviewView({
     fitToWidth,
     reapplyTransform,
   } = useCanvasTransform(containerRef, settings.defaultDiagramView);
+
+  const drawing = useDiagramDrawing(
+    containerRef,
+    source,
+    status.level === 'success' ? drawingTool : null,
+    onSourceChange
+  );
+  const { cancel: cancelDrawing, ...drawingEvents } = drawing;
+  useEffect(() => {
+    function cancelTools(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        cancelDrawing();
+        setDrawingTool(null);
+        setNoteMode(false);
+      }
+    }
+    window.addEventListener('keydown', cancelTools);
+    return () => window.removeEventListener('keydown', cancelTools);
+  }, [cancelDrawing]);
 
   // Schedule render when source changes
   useEffect(() => {
@@ -70,40 +133,100 @@ export default function PreviewView({
   useEffect(() => {
     if (status.level === 'success') {
       const previous = lastFrame.current;
-      reapplyTransform(
-        previous?.source === latestSource.current && previous.view === settings.defaultDiagramView
-      );
-      lastFrame.current = { source: latestSource.current, view: settings.defaultDiagramView };
+      const core = latestSource.current
+        .replace(/^%% @(?:mermaid-desktop-note|mermaid-spaces-drawing) .*$/gm, '')
+        .trim();
+      reapplyTransform(previous?.source === core && previous.view === settings.defaultDiagramView);
+      lastFrame.current = { source: core, view: settings.defaultDiagramView };
     } else if (status.level === 'idle') {
       lastFrame.current = null;
     }
   }, [status, reapplyTransform, settings.defaultDiagramView]);
 
-  function pickNote(e: React.MouseEvent<HTMLDivElement>) {
-    if (!onSourceChange || status.level !== 'success') return;
+  useEffect(() => {
+    if (status.level !== 'success') {
+      sourceAnchors.current = [];
+      return;
+    }
+    const svg = containerRef.current?.querySelector('svg');
+    sourceAnchors.current = svg ? mapDiagramSource(svg, latestSource.current) : [];
+  }, [status]);
+
+  useEffect(() => {
+    const enabled = scrollSync && status.level === 'success';
+    const changed = canvasView?.navigationId !== lastNavigation.current;
+    if (enabled && canvasView && (changed || !wasSynced.current)) {
+      const range = nearestSource(sourceAnchors.current, canvasView);
+      if (range) onRevealSource?.(range, false);
+    }
+    if (canvasView) lastNavigation.current = canvasView.navigationId;
+    wasSynced.current = scrollSync;
+  }, [canvasView, scrollSync, status, onRevealSource]);
+
+  function pickNote(e: React.MouseEvent<HTMLElement>) {
+    if (status.level !== 'success' || drawingTool) return;
     const target = e.target instanceof Element ? e.target : null;
     const existingId = target?.closest('[data-note-id]')?.getAttribute('data-note-id');
     const existing = readNotes(source).find((note) => note.id === existingId);
-    if (existing) {
+    if (existing && onSourceChange) {
       noteSource.current = source;
       setEditingNote(existing);
       setNoteText(existing.text);
       setNoteMode(false);
       return;
     }
-    if (!noteMode || !target?.closest('svg')) return;
+    if (!noteMode) {
+      const start = pointerStart.current;
+      if (target && (!start || Math.hypot(e.clientX - start.x, e.clientY - start.y) < 4)) {
+        const range = clickedSource(target, sourceAnchors.current);
+        if (range) onRevealSource?.(range, true);
+      }
+      return;
+    }
+    if (!target?.closest('svg')) return;
+    addNoteAt(e.clientX, e.clientY, target);
+  }
+
+  function notePoint(clientX: number, clientY: number, target: Element | null) {
     const svg = containerRef.current?.querySelector('svg');
     const matrix = svg?.getScreenCTM();
-    if (!matrix) return;
-    const point = new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse());
-    const label =
-      target.closest('text, .nodeLabel')?.textContent?.trim() ??
-      target.closest('.node, g.actor')?.querySelector('text, .nodeLabel')?.textContent?.trim() ??
-      '';
-    noteSource.current = source;
-    setEditingNote({ id: crypto.randomUUID(), x: point.x, y: point.y, anchor: label, text: '' });
+    if (!matrix) return null;
+    const point = new DOMPoint(clientX, clientY).matrixTransform(matrix.inverse());
+    const label = target?.closest('[data-note-id], [data-drawing-id]')
+      ? ''
+      : (target?.closest('text, .nodeLabel')?.textContent?.trim() ??
+        target
+          ?.closest('.node, g.actor, g[name]')
+          ?.querySelector('text, .nodeLabel')
+          ?.textContent?.trim() ??
+        '');
+    return {
+      x: point.x,
+      y: point.y,
+      anchor: label,
+      source,
+      noteId: target?.closest('[data-note-id]')?.getAttribute('data-note-id') ?? undefined,
+      drawingId: target?.closest('[data-drawing-id]')?.getAttribute('data-drawing-id') ?? undefined,
+    };
+  }
+
+  function openNote(point: { x: number; y: number; anchor: string; source: string }) {
+    noteSource.current = point.source;
+    setEditingNote({
+      id: crypto.randomUUID(),
+      x: point.x,
+      y: point.y,
+      anchor: point.anchor,
+      text: '',
+    });
     setNoteText('');
     setNoteMode(false);
+    setDrawingTool(null);
+  }
+
+  function addNoteAt(clientX: number, clientY: number, target: Element | null) {
+    const point = notePoint(clientX, clientY, target);
+    if (point) openNote(point);
   }
 
   const showEmpty = !source.trim().length;
@@ -131,18 +254,76 @@ export default function PreviewView({
         {isDiagramDark ? <Sun size={16} /> : <Moon size={16} />}
       </button>
       {onSourceChange && !showEmpty && !showError && (
-        <div className="absolute left-3 top-3 z-10 flex items-center gap-2">
+        <div className="absolute left-3 top-3 z-10 flex flex-col items-center gap-2">
           <button
             type="button"
             aria-pressed={noteMode}
-            onClick={() => setNoteMode(!noteMode)}
-            className="flex items-center gap-1 rounded border border-amber-400 bg-amber-100 px-2 py-1 text-xs text-amber-950 shadow"
+            aria-label={noteMode ? 'Cancel adding note' : 'Add note'}
+            title={
+              noteMode ? 'Cancel adding note' : 'Add note: click an item or point in the diagram'
+            }
+            onClick={() => {
+              setDrawingTool(null);
+              setNoteMode(!noteMode);
+            }}
+            className="flex items-center gap-1 rounded border border-amber-400 bg-amber-100 p-2 text-xs text-amber-950 shadow"
           >
-            <MessageSquarePlus size={14} />
-            {noteMode ? 'Cancel note' : 'Add note'}
+            <MessageSquarePlus size={16} />
           </button>
+          {(
+            [
+              ['rectangle', RectangleHorizontal, 'Draw rectangle'],
+              ['arrow', ArrowUpRight, 'Draw arrow'],
+              ['highlighter', Highlighter, 'Highlighter'],
+            ] as const
+          ).map(([tool, Icon, label]) => (
+            <button
+              key={tool}
+              type="button"
+              title={`${label}. ${tool === 'highlighter' ? 'Hold Shift for a straight line; Ctrl for a filled area. ' : ''}Drag on the diagram; Escape exits. Right-click a mark to remove it.`}
+              aria-label={label}
+              aria-pressed={drawingTool === tool}
+              onClick={() => {
+                setNoteMode(false);
+                setDrawingTool((current) => (current === tool ? null : tool));
+              }}
+              className={`rounded-lg border p-2 shadow-sm ${drawingTool === tool ? 'border-blue-400 bg-blue-100 text-blue-900 dark:bg-blue-950 dark:text-blue-200' : 'border-neutral-300 bg-white/90 text-slate-700 dark:border-slate-600 dark:bg-slate-800/90 dark:text-slate-200'}`}
+            >
+              <Icon size={16} />
+            </button>
+          ))}
+          {history && (
+            <>
+              <button
+                type="button"
+                aria-label="Undo edit"
+                title="Undo last edit (including drawings and notes)"
+                disabled={!history.canUndo}
+                onClick={() => {
+                  cancelDrawing();
+                  history.undo();
+                }}
+                className="rounded-lg border border-neutral-300 bg-white p-2 text-slate-700 shadow-sm disabled:opacity-40 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
+              >
+                <Undo2 size={16} />
+              </button>
+              <button
+                type="button"
+                aria-label="Redo edit"
+                title="Redo last edit (including drawings and notes)"
+                disabled={!history.canRedo}
+                onClick={() => {
+                  cancelDrawing();
+                  history.redo();
+                }}
+                className="rounded-lg border border-neutral-300 bg-white p-2 text-slate-700 shadow-sm disabled:opacity-40 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
+              >
+                <Redo2 size={16} />
+              </button>
+            </>
+          )}
           {noteMode && (
-            <span className="rounded bg-amber-100 px-2 py-1 text-xs text-amber-950">
+            <span className="absolute left-0 top-full mt-2 whitespace-nowrap rounded bg-amber-100 px-2 py-1 text-xs text-amber-950">
               Click an item or point in the diagram
             </span>
           )}
@@ -207,15 +388,90 @@ export default function PreviewView({
         </DialogContent>
       </Dialog>
       {/* Render target — useMermaid sets innerHTML here */}
-      <div
-        ref={containerRef}
-        className={`relative flex-1 overflow-hidden ${noteMode ? 'cursor-crosshair' : ''}`}
-        onMouseDownCapture={(e) => {
-          if (noteMode || (e.target instanceof Element && e.target.closest('[data-note-id]')))
-            e.stopPropagation();
-        }}
-        onClickCapture={pickNote}
-      />
+      <ContextMenu.Root>
+        <ContextMenu.Trigger
+          asChild
+          disabled={!onSourceChange || status.level !== 'success'}
+          {...drawingEvents}
+          onWheelCapture={(event) => {
+            if (containerRef.current?.querySelector('[data-drawing-preview]')) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          }}
+          onMouseDownCapture={(event) => {
+            pointerStart.current = { x: event.clientX, y: event.clientY };
+            if (
+              noteMode ||
+              drawingTool ||
+              (event.target instanceof Element && event.target.closest('[data-note-id]'))
+            )
+              event.stopPropagation();
+          }}
+          onClickCapture={pickNote}
+          onContextMenu={(event) => {
+            cancelDrawing();
+            const bounds = event.currentTarget.getBoundingClientRect();
+            setContextNote(
+              notePoint(
+                event.clientX || bounds.left + bounds.width / 2,
+                event.clientY || bounds.top + bounds.height / 2,
+                event.target instanceof Element ? event.target : null
+              )
+            );
+          }}
+        >
+          <section
+            ref={containerRef}
+            aria-label="Diagram canvas"
+            className={`relative flex-1 overflow-hidden ${noteMode || drawingTool ? 'cursor-crosshair' : ''}`}
+          />
+        </ContextMenu.Trigger>
+        <ContextMenu.Portal>
+          <ContextMenu.Content
+            className="z-50 min-w-40 rounded-md border border-neutral-200 bg-white p-1 text-sm text-slate-800 shadow-lg dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
+            onCloseAutoFocus={(event) => {
+              if (openingNote.current) {
+                event.preventDefault();
+                openingNote.current = false;
+              }
+            }}
+          >
+            <ContextMenu.Item
+              disabled={!contextNote || contextNote.source !== source || !onSourceChange}
+              className="flex cursor-default select-none items-center gap-2 rounded px-3 py-2 outline-none data-[highlighted]:bg-blue-500/15 data-[disabled]:opacity-40"
+              onSelect={() => {
+                if (contextNote && contextNote.source === source) {
+                  openingNote.current = true;
+                  openNote(contextNote);
+                }
+              }}
+            >
+              <MessageSquarePlus size={15} />
+              Add note
+            </ContextMenu.Item>
+            <ContextMenu.Item
+              disabled={
+                !onSourceChange ||
+                !contextNote ||
+                contextNote.source !== source ||
+                (!contextNote.noteId && !contextNote.drawingId)
+              }
+              className="flex cursor-default select-none items-center gap-2 rounded px-3 py-2 text-red-600 outline-none data-[highlighted]:bg-red-500/10 data-[disabled]:opacity-40 dark:text-red-300"
+              onSelect={() => {
+                if (!contextNote || contextNote.source !== source) return;
+                const note = readNotes(source).find((item) => item.id === contextNote.noteId);
+                const mark = readDrawings(source).find((item) => item.id === contextNote.drawingId);
+                if (note) onSourceChange?.(updateNote(source, note, true));
+                else if (mark) onSourceChange?.(updateDrawing(source, mark, true));
+              }}
+            >
+              <Trash2 size={15} />
+              Remove
+            </ContextMenu.Item>
+          </ContextMenu.Content>
+        </ContextMenu.Portal>
+      </ContextMenu.Root>
 
       {/* Empty state */}
       {showEmpty && (
@@ -241,6 +497,17 @@ export default function PreviewView({
         </div>
       )}
 
+      {!showEmpty && !showError && minimapEnabled && (
+        <DiagramMinimap
+          containerRef={containerRef}
+          view={canvasView}
+          status={status}
+          dark={isDiagramDark}
+          onCenter={centerAt}
+          onPan={panToOrigin}
+          onRegion={zoomToRegion}
+        />
+      )}
       {/* Zoom controls */}
       {!showEmpty && !showError && (
         <div
@@ -296,6 +563,18 @@ export default function PreviewView({
           <ZoomButton onClick={fitToViewport} title="Fit to viewport" isDark={isDiagramDark}>
             <Maximize className="h-3.5 w-3.5" />
           </ZoomButton>
+          <ZoomButton
+            onClick={() => setMinimapEnabled((enabled) => !enabled)}
+            title={
+              minimapEnabled
+                ? 'Hide minimap'
+                : 'Show minimap (when the diagram extends beyond the viewport)'
+            }
+            pressed={minimapEnabled}
+            isDark={isDiagramDark}
+          >
+            <MapIcon className="h-3.5 w-3.5" />
+          </ZoomButton>
         </div>
       )}
     </div>
@@ -322,9 +601,11 @@ function ZoomButton({
   title,
   isDark,
   children,
+  pressed,
 }: {
   onClick: () => void;
   title: string;
+  pressed?: boolean;
   isDark: boolean;
   children: React.ReactNode;
 }) {
@@ -333,10 +614,16 @@ function ZoomButton({
       type="button"
       onClick={onClick}
       title={title}
+      aria-label={title}
+      aria-pressed={pressed}
       className={`rounded p-1 ${
-        isDark
-          ? 'text-neutral-400 hover:bg-neutral-700 hover:text-neutral-200'
-          : 'text-neutral-500 hover:bg-neutral-100 hover:text-neutral-700'
+        pressed
+          ? isDark
+            ? 'bg-blue-500/20 text-blue-300'
+            : 'bg-blue-100 text-blue-700'
+          : isDark
+            ? 'text-neutral-400 hover:bg-neutral-700 hover:text-neutral-200'
+            : 'text-neutral-500 hover:bg-neutral-100 hover:text-neutral-700'
       }`}
     >
       {children}

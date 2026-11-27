@@ -2,10 +2,11 @@ import { type Ref, useCallback, useEffect, useRef, useState } from 'react';
 import type { UseAIChatReturn } from '../hooks/useAIChat';
 import type { MermaidStatus, RenderStatus } from '../hooks/useMermaid';
 import { DEFAULT_SETTINGS, useSettings } from '../hooks/useSettings';
+import type { SourceRange } from '../lib/diagram-source-map';
 import type { ExportFormat } from '../lib/export/export-diagram';
 import AIPanel from './AIPanel';
 import AIWandButton from './AIWandButton';
-import type { EditorViewHandle } from './EditorView';
+import type { EditorHistory, EditorViewHandle } from './EditorView';
 import EditorView from './EditorView';
 import EmptyState from './EmptyState';
 import PreviewView from './PreviewView';
@@ -132,6 +133,17 @@ export default function ContentView({
   onToggleAIPanel,
   onOpenAiSettings,
 }: ContentViewProps) {
+  const [editorHistory, setEditorHistory] = useState<EditorHistory | null>(null);
+  const [scrollSync, setScrollSync] = useState(true);
+  const [revealRequest, setRevealRequest] = useState<{
+    range: SourceRange;
+    click: boolean;
+    nonce: number;
+  } | null>(null);
+  const revealNonce = useRef(0);
+  const revealSource = useCallback((range: SourceRange, click: boolean) => {
+    setRevealRequest({ range, click, nonce: ++revealNonce.current });
+  }, []);
   const [activeSpace, setActiveSpace] = useState<Space | null>(null);
   const [spacesOpen, setSpacesOpen] = useState(false);
   const { settings, updateSettings } = useSettings();
@@ -392,7 +404,15 @@ export default function ContentView({
               className="relative flex flex-col border-r border-neutral-200 dark:border-slate-700"
               style={{ flex: '0 0 auto', width: resolvedEditorWidth }}
             >
-              <EditorView ref={editorRef} initialText={editorText} onChange={onEditorChange} />
+              <EditorView
+                ref={editorRef}
+                initialText={editorText}
+                onHistoryChange={setEditorHistory}
+                onChange={onEditorChange}
+                revealRequest={revealRequest}
+                scrollSync={scrollSync}
+                onToggleScrollSync={() => setScrollSync((value) => !value)}
+              />
               <AIWandButton
                 onClick={onToggleAIPanel}
                 active={showAIPanel}
@@ -424,7 +444,10 @@ export default function ContentView({
                 editor never moves when the panel is resized. */}
             <div className="flex min-w-0 flex-col" style={{ flex: '1 1 0' }}>
               <PreviewView
+                scrollSync={scrollSync}
+                onRevealSource={revealSource}
                 onSourceChange={onAnnotate}
+                history={editorHistory ?? undefined}
                 source={editorText}
                 onStatusChange={onPreviewStatusChange}
               />

@@ -2,6 +2,7 @@ import zenuml from '@mermaid-js/mermaid-zenuml';
 import mermaid from 'mermaid';
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react';
 import { debounce } from '../lib/debounce';
+import { renderDrawings } from '../lib/diagram-drawings';
 import { renderNotes } from '../lib/diagram-notes';
 import { reportError } from '../lib/error-reporting';
 import { useSettings } from './useSettings';
@@ -76,7 +77,10 @@ export function useMermaid(containerRef: RefObject<HTMLElement | null>): {
         if (token !== tokenRef.current) return;
         container.innerHTML = svg;
         const diagram = container.querySelector('svg');
-        if (diagram) renderNotes(diagram, source);
+        if (diagram) {
+          renderNotes(diagram, source);
+          renderDrawings(diagram, source);
+        }
         setStatus({ message: 'Rendered', level: 'success' });
       } catch (error) {
         if (token !== tokenRef.current) return;

@@ -79,3 +79,77 @@ it('preserves zoom and coordinates on a theme-only replacement, and resets for n
   act(() => view.result.current.reapplyTransform(false));
   expect(replacement.style.transform).toBe('translate(300px, 250px) scale(1)');
 });
+
+it('centers and pans to minimap coordinates while keeping the zoom', () => {
+  const view = setup();
+  act(() => view.result.current.centerAt(50, 40));
+  expect(view.content.style.transform).toBe('translate(350px, 260px) scale(1)');
+  act(() => view.result.current.panToOrigin(30, 60));
+  expect(view.content.style.transform).toBe('translate(-30px, -60px) scale(1)');
+  expect(view.result.current.canvasView).toMatchObject({
+    x: -30,
+    y: -60,
+    width: 200,
+    height: 100,
+    viewportWidth: 800,
+    viewportHeight: 600,
+  });
+});
+
+it('frames a minimap rectangle with preserved aspect ratio', () => {
+  const view = setup();
+  act(() => view.result.current.zoomToRegion({ x: 20, y: 10, width: 100, height: 50 }));
+  expect(view.content.style.transform).toBe('translate(-160px, 20px) scale(8)');
+  expect(view.result.current.displayScale).toBe(8);
+  // The region fits the 800x600 viewport; the extra vertical space is centered.
+  act(() => view.result.current.zoomToRegion({ x: 1, y: 1, width: 0, height: 50 }));
+  expect(view.result.current.displayScale).toBe(8);
+});
+
+it('distinguishes actual navigation from source/theme reframing for scroll sync', () => {
+  const view = setup();
+  const before = view.result.current.canvasView?.navigationId;
+  act(() => view.result.current.reapplyTransform(true));
+  expect(view.result.current.canvasView?.navigationId).toBe(before);
+  view.wheel({ shiftKey: true });
+  expect(view.result.current.canvasView?.navigationId).toBeGreaterThan(before ?? 0);
+});
+
+it('keeps SVG coordinates fixed when responsive diagrams gain or lose annotation bounds', () => {
+  const view = setup();
+  function svg(x: number, y: number, width: number, height: number, responsive = false) {
+    const element = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    Object.defineProperties(element, {
+      viewBox: { value: { baseVal: { x, y, width, height } } },
+      width: { value: { baseVal: { value: responsive ? 800 : width } } },
+      height: { value: { baseVal: { value: height } } },
+    });
+    return element;
+  }
+  const original = svg(0, 0, 200, 100, true);
+  view.container.replaceChildren(original);
+  act(() => view.result.current.reapplyTransform(false));
+  expect(original.getAttribute('width')).toBe('200');
+  view.wheel({ deltaY: -120 });
+  view.wheel({ ctrlKey: true, deltaY: 60 });
+  view.wheel({ shiftKey: true, deltaY: 90 });
+  const before = view.result.current.canvasView!;
+  for (const bounds of [
+    [0, 0, 200, 100],
+    [-40, -30, 400, 250],
+    [0, 0, 200, 100],
+  ]) {
+    const [x, y, width, height] = bounds;
+    const replacement = svg(x, y, width, height);
+    view.container.replaceChildren(replacement);
+    act(() => view.result.current.reapplyTransform(true));
+    const after = view.result.current.canvasView!;
+    expect(after.scale).toBe(before.scale);
+    // The same raw diagram point remains at exactly the same screen position,
+    // including when an annotation extends the SVG above or left of its origin.
+    expect(after.x - x * after.scale).toBeCloseTo(before.x);
+    expect(after.y - y * after.scale).toBeCloseTo(before.y);
+    expect(Number(replacement.getAttribute('width')) / width).toBeCloseTo(before.scale);
+    expect(Number(replacement.getAttribute('height')) / height).toBeCloseTo(before.scale);
+  }
+});

@@ -11,6 +11,24 @@ const ZOOM_STEP = 0.25;
 
 export type ScrollMode = 'zoom' | 'vertical' | 'horizontal';
 
+export interface CanvasView {
+  navigationId?: number;
+  x: number;
+  y: number;
+  scale: number;
+  width: number;
+  height: number;
+  viewportWidth: number;
+  viewportHeight: number;
+}
+
+export interface CanvasRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 interface Transform {
   x: number;
   y: number;
@@ -31,12 +49,15 @@ function clamp(value: number, min: number, max: number): number {
  */
 function readNaturalSize(el: Element): { width: number; height: number } | null {
   if (el instanceof SVGSVGElement) {
+    // Mermaid emits responsive width="100%", while annotations emit explicit
+    // dimensions. Use SVG coordinates for both so adding an annotation cannot
+    // change the meaning of the current zoom or introduce aspect-ratio padding.
+    const vb = el.viewBox.baseVal;
+    if (vb.width > 0 && vb.height > 0) return { width: vb.width, height: vb.height };
+
     const w = el.width.baseVal.value;
     const h = el.height.baseVal.value;
     if (w > 0 && h > 0) return { width: w, height: h };
-
-    const vb = el.viewBox.baseVal;
-    if (vb.width > 0 && vb.height > 0) return { width: vb.width, height: vb.height };
   }
 
   const rect = el.getBoundingClientRect();
@@ -51,11 +72,15 @@ export function useCanvasTransform(
   /** Which framing a re-rendered diagram returns to. */
   defaultView: DiagramView = 'fit'
 ) {
+  const navigationRef = useRef(0);
+  const reframingRef = useRef(false);
   const tRef = useRef<Transform>({ x: 0, y: 0, scale: 1 });
   const [displayScale, setDisplayScale] = useState(1);
+  const [canvasView, setCanvasView] = useState<CanvasView | null>(null);
   const [scrollMode, setScrollMode] = useState<ScrollMode>('zoom');
   const dragRef = useRef({ active: false, lastX: 0, lastY: 0 });
   const rafRef = useRef(0);
+  const naturalOriginRef = useRef({ x: 0, y: 0 });
   const naturalElementRef = useRef<Element | null>(null);
   const naturalSizeRef = useRef<{ width: number; height: number } | null>(null);
 
@@ -66,31 +91,45 @@ export function useCanvasTransform(
 
   // ── Apply transform to DOM ─────────────────────
 
-  const applyTransform = useCallback(() => {
-    const el = getContent();
-    if (!el) return;
-    const { x, y, scale } = tRef.current;
-    const nat = naturalSizeRef.current;
+  const applyTransform = useCallback(
+    (navigation = true) => {
+      const el = getContent();
+      if (!el) return;
+      if (navigation && !reframingRef.current) navigationRef.current++;
+      const { x, y, scale } = tRef.current;
+      const nat = naturalSizeRef.current;
 
-    if (el instanceof SVGSVGElement && nat) {
-      // Scale via SVG attributes → browser renders vectors at display resolution.
-      // CSS translate-only for panning → compositor-friendly, no rasterization artifacts.
-      // Position absolute → SVG doesn't affect flex layout when dimensions change.
-      el.setAttribute('width', `${nat.width * scale}`);
-      el.setAttribute('height', `${nat.height * scale}`);
-      el.style.maxWidth = 'none';
-      el.style.position = 'absolute';
-      el.style.transform = `translate(${x}px, ${y}px)`;
-    } else {
-      el.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
-    }
+      if (el instanceof SVGSVGElement && nat) {
+        // Scale via SVG attributes → browser renders vectors at display resolution.
+        // CSS translate-only for panning → compositor-friendly, no rasterization artifacts.
+        // Position absolute → SVG doesn't affect flex layout when dimensions change.
+        el.setAttribute('width', `${nat.width * scale}`);
+        el.setAttribute('height', `${nat.height * scale}`);
+        el.style.maxWidth = 'none';
+        el.style.position = 'absolute';
+        el.style.transform = `translate(${x}px, ${y}px)`;
+      } else {
+        el.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+      }
 
-    el.style.transformOrigin = '0 0';
-    cancelAnimationFrame(rafRef.current);
-    rafRef.current = requestAnimationFrame(() => {
-      setDisplayScale(tRef.current.scale);
-    });
-  }, [getContent]);
+      el.style.transformOrigin = '0 0';
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = requestAnimationFrame(() => {
+        setDisplayScale(tRef.current.scale);
+        const size = naturalSizeRef.current;
+        const container = containerRef.current;
+        if (size && container)
+          setCanvasView({
+            navigationId: navigationRef.current,
+            ...tRef.current,
+            ...size,
+            viewportWidth: container.clientWidth,
+            viewportHeight: container.clientHeight,
+          });
+      });
+    },
+    [getContent, containerRef]
+  );
 
   // ── Centering helper ───────────────────────────
 
@@ -163,6 +202,63 @@ export function useCanvasTransform(
       y: 32,
     };
     applyTransform();
+  }, [containerRef, applyTransform]);
+
+  const panToOrigin = useCallback(
+    (x: number, y: number) => {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      tRef.current.x = -x * tRef.current.scale;
+      tRef.current.y = -y * tRef.current.scale;
+      applyTransform();
+    },
+    [applyTransform]
+  );
+
+  const centerAt = useCallback(
+    (x: number, y: number) => {
+      const container = containerRef.current;
+      if (!container || !Number.isFinite(x) || !Number.isFinite(y)) return;
+      panToOrigin(
+        x - container.clientWidth / (2 * tRef.current.scale),
+        y - container.clientHeight / (2 * tRef.current.scale)
+      );
+    },
+    [containerRef, panToOrigin]
+  );
+
+  const zoomToRegion = useCallback(
+    (region: CanvasRegion) => {
+      const container = containerRef.current;
+      if (
+        !container ||
+        ![region.x, region.y, region.width, region.height].every(Number.isFinite) ||
+        region.width <= 0 ||
+        region.height <= 0 ||
+        container.clientWidth <= 0 ||
+        container.clientHeight <= 0
+      )
+        return;
+      const scale = clamp(
+        Math.min(container.clientWidth / region.width, container.clientHeight / region.height),
+        ZOOM_MIN,
+        ZOOM_MAX
+      );
+      tRef.current = {
+        scale,
+        x: container.clientWidth / 2 - (region.x + region.width / 2) * scale,
+        y: container.clientHeight / 2 - (region.y + region.height / 2) * scale,
+      };
+      applyTransform();
+    },
+    [containerRef, applyTransform]
+  );
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => applyTransform(false));
+    observer.observe(container);
+    return () => observer.disconnect();
   }, [containerRef, applyTransform]);
 
   // ── Wheel zoom (cursor-anchored, smooth) ───────
@@ -261,22 +357,34 @@ export function useCanvasTransform(
       if (!el) return;
       // Capture natural size from the fresh SVG before any scaling is applied
       if (el !== naturalElementRef.current) {
+        const box = el instanceof SVGSVGElement ? el.viewBox?.baseVal : null;
+        const origin = { x: box?.x ?? 0, y: box?.y ?? 0 };
+        if (preserveView && naturalElementRef.current) {
+          tRef.current.x += (origin.x - naturalOriginRef.current.x) * tRef.current.scale;
+          tRef.current.y += (origin.y - naturalOriginRef.current.y) * tRef.current.scale;
+        }
+        naturalOriginRef.current = origin;
         naturalSizeRef.current = readNaturalSize(el);
         naturalElementRef.current = el;
       }
-      if (preserveView) {
-        applyTransform();
-        return;
+      reframingRef.current = true;
+      try {
+        if (preserveView) {
+          applyTransform();
+          return;
+        }
+        if (defaultView === 'width') {
+          fitToWidth();
+          return;
+        }
+        if (defaultView === 'actual') {
+          resetView();
+          return;
+        }
+        fitToViewport();
+      } finally {
+        reframingRef.current = false;
       }
-      if (defaultView === 'width') {
-        fitToWidth();
-        return;
-      }
-      if (defaultView === 'actual') {
-        resetView();
-        return;
-      }
-      fitToViewport();
     },
     [getContent, applyTransform, fitToViewport, fitToWidth, resetView, defaultView]
   );
@@ -285,6 +393,10 @@ export function useCanvasTransform(
   useEffect(() => () => cancelAnimationFrame(rafRef.current), []);
 
   return {
+    canvasView,
+    panToOrigin,
+    centerAt,
+    zoomToRegion,
     scrollMode,
     setScrollMode,
     displayScale,

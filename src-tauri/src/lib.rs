@@ -70,6 +70,13 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
+            // Explicitly keep native window decorations aligned with the bundled icon.
+            if let Some(icon) = app.default_window_icon() {
+                for window in app.webview_windows().values() {
+                    window.set_icon(icon.clone())?;
+                }
+            }
+
             // Must run before the webview mounts: the frontend drains the
             // buffered path once on mount, and there is no second chance.
             #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
